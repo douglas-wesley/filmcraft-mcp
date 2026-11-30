@@ -1,0 +1,16 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.env
+*.log
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+
+# Generated projects, renders, previews, locks and interchange exports
+workspace/*
+!workspace/.gitkeep

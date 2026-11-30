@@ -1,80 +1,80 @@
-# Orquestrador MCP para FilmCraft (ArtCraft) & Intercâmbio com Filmora
+# MCP Orchestrator for FilmCraft (ArtCraft) & Filmora Interchange
 
-Arquitetura e implementação prática de um **Orquestrador MCP (Model Context Protocol)** em Python (`mcp==2.3.0`) capaz de automatizar criação de projetos, montagem de timeline, cortes precisos, legendas, efeitos, preview visual e renderização de vídeos usando o motor do **FilmCraft** (suíte **ArtCraft** instalada localmente via Flatpak), com exportação de intercâmbio (`FCP 7 XML` e `OpenTimelineIO`) para abrir e finalizar timelines no **Wondershare Filmora** ou outros editores.
+Architecture and practical implementation of a Python **MCP (Model Context Protocol) Orchestrator** (`mcp>=2.3.0`) that automates project creation, timeline assembly, precision cuts, captions, effects, visual previews, and video rendering using the **FilmCraft** engine (part of the **ArtCraft** suite installed locally via Flatpak), with timeline interchange exports (`FCP 7 XML` and `OpenTimelineIO`) for finishing edits in **Wondershare Filmora** or other NLEs.
 
 ---
 
-## 1. Arquitetura do Sistema
+## 1. System Architecture
 
 ```mermaid
 flowchart TD
-    LLM["Agente de IA / Cliente MCP (Antigravity, Claude, Codex)"]
-    MCP["Servidor MCP Python (server.py — FilmCraftOrchestrator)"]
-    DRV["Driver Python (filmcraft_client.py — Ticks & Flatpak Guard)"]
+    LLM["AI Agent / MCP Client (Antigravity, Claude, Codex)"]
+    MCP["Python MCP Server (server.py — FilmCraftOrchestrator)"]
+    DRV["Python Driver (filmcraft_client.py — Ticks & Flatpak Guard)"]
     CLI["filmcraft-cli (Flatpak ai.storyteller.filmcraft)"]
-    HEADLESS["Modo Headless (.fcproj em workspace/)"]
-    BRIDGE["Modo Live Bridge (TCP 127.0.0.1:PORT + Token Hex)"]
+    HEADLESS["Headless Mode (.fcproj in workspace/)"]
+    BRIDGE["Live Bridge Mode (TCP 127.0.0.1:PORT + Hex Token)"]
     GUI["FilmCraft GUI (ArtCraft Desktop)"]
-    OUT["Artefatos Finais (.mp4, .png, .xml FCP7, .otio)"]
+    OUT["Output Artifacts (.mp4, .png, .xml FCP7, .otio)"]
     FILMORA["Wondershare Filmora / Premiere / DaVinci"]
 
-    LLM <-->|"JSON-RPC stdio (Tools MCP)"| MCP
+    LLM <-->|"JSON-RPC stdio (MCP Tools)"| MCP
     MCP --> DRV
     DRV -->|"JSONL batch / inspect / render / export"| CLI
     CLI -->|"--project / --save-as"| HEADLESS
-    CLI -->|"--bridge (tempo real)"| BRIDGE
+    CLI -->|"--bridge (real-time)"| BRIDGE
     BRIDGE <--> GUI
     HEADLESS --> OUT
     GUI --> OUT
-    OUT -->|"Importar Timeline XML / Mídia MP4"| FILMORA
+    OUT -->|"Import Timeline XML / MP4 Media"| FILMORA
 ```
 
-### Papel de cada camada
-1. **`server.py` (`FilmCraftOrchestrator`)**: Camada semântica para o agente LLM. Traduz intenções de alto nível (montar plano de clipes, cortar trechos por intervalo de segundos, legendar, exportar) em sequências determinísticas de comandos.
-2. **`filmcraft_client.py` (`FilmCraftClient`)**: Driver técnico que encapsula:
-   - Chamadas `flatpak run --command=filmcraft-cli ai.storyteller.filmcraft` em modo **Headless** (`--project` / `--save` / `--save-as`) ou **Live Bridge** (`--bridge` + `FILMCRAFT_CONTROL_TOKEN`).
-   - **Guarda de Sandbox do Flatpak**: O Flatpak do FilmCraft monta `home`, `/media`, `/run/media` e `/mnt`, mas **não enxerga o `/tmp` do host**. O driver valida caminhos e centraliza projetos e renders em `workspace/`.
-   - **Conversão Exata de Ticks**: Converte segundos para a base inteira do FilmCraft (`254_016_000_000` ticks/segundo) e enriquece o JSON de inspeção com campos `*_seconds`.
-3. **Ponte com ArtCraft (FilmCraft) e Wondershare Filmora**:
-   - **ArtCraft / FilmCraft**: Controlado nativamente pelos **650+ comandos** do motor em Rust (com histórico de `Undo/Redo`, compositor GPU e encoders H.264/AAC nativos).
-   - **Wondershare Filmora**: Não possui API/MCP nativa aberta; por isso o orquestrador automatiza a edição pesada/cortes no FilmCraft e exporta **FCP 7 XML (`.xml`)**, **FCPXML (`.fcpxml`)**, **OpenTimelineIO (`.otio`)**, **EDL (`.edl`)** ou **H.264 MP4** para acabamento opcional no Filmora.
+### Role of Each Layer
+1. **`server.py` (`FilmCraftOrchestrator`)**: Semantic layer for the LLM agent. Translates high-level editing intents (assembling a clip plan, cutting intervals by seconds, adding captions, exporting) into deterministic command sequences.
+2. **`filmcraft_client.py` (`FilmCraftClient`)**: Technical driver encapsulating:
+   - Calls to `flatpak run --command=filmcraft-cli ai.storyteller.filmcraft` in **Headless** mode (`--project` / `--save` / `--save-as`) or **Live Bridge** mode (`--bridge` + `FILMCRAFT_CONTROL_TOKEN`).
+   - **Flatpak Sandbox Guard**: FilmCraft's Flatpak mounts `home`, `/media`, `/run/media`, and `/mnt`, but **cannot see the host `/tmp`**. The driver validates paths and centralizes projects and renders inside `workspace/`.
+   - **Exact Tick Conversion**: Converts seconds to FilmCraft's integer timebase (`254_016_000_000` ticks/second) and enriches `inspect` JSON payloads with `*_seconds` fields.
+3. **ArtCraft (FilmCraft) & Wondershare Filmora Bridge**:
+   - **ArtCraft / FilmCraft**: Natively driven via **650+ engine commands** in Rust (with native Undo/Redo history, GPU compositor, and H.264/AAC encoders).
+   - **Wondershare Filmora**: Does not expose an open native API/MCP; therefore, the orchestrator automates heavy editing and cuts in FilmCraft and exports **FCP 7 XML (`.xml`)**, **FCPXML (`.fcpxml`)**, **OpenTimelineIO (`.otio`)**, **EDL (`.edl`)**, or **H.264 MP4** for optional finishing in Filmora.
 
 ---
 
-## 2. Matemática de Tempo e Algoritmo de Corte Sem Deslocamento
+## 2. Time Math & Drift-Free Cutting Algorithm
 
-- **Ticks exatos**: O FilmCraft usa `254_016_000_000` ticks por segundo (`TICKS_PER_SECOND = 254_016_000_000`), múltiplo comum exato de 23.976, 24, 25, 29.97, 30, 50, 59.94 e 60 fps.
-- **Corte em Ordem Reversa (`auto_cut_intervals`)**:
-  Ao remover múltiplos intervalos `[start_sec, end_sec]` no modo `ripple_extract`, cortar do início para o fim deslocaria os timestamps seguintes para a esquerda. Por isso, o orquestrador **ordena os intervalos em ordem decrescente de `start_sec`** antes de executar:
+- **Exact Ticks**: FilmCraft uses `254_016_000_000` ticks per second (`TICKS_PER_SECOND = 254_016_000_000`), an exact common multiple of 23.976, 24, 25, 29.97, 30, 50, 59.94, and 60 fps.
+- **Reverse-Order Cutting (`auto_cut_intervals`)**:
+  When removing multiple `[start_sec, end_sec]` intervals in `ripple_extract` mode, cutting from start to end would shift later timestamps to the left. To prevent timestamp drift, the orchestrator **sorts intervals in descending order of `start_sec`** before running:
   1. `markers.markIn` (`target="program"`, `seconds=start_sec`)
   2. `markers.markOut` (`target="program"`, `seconds=end_sec`)
-  3. `sequence.extract` (remove o trecho e fecha o espaço automaticamente) ou `sequence.lift` (deixa o espaço vazio)
-  4. `markers.clearInOut` ao final para não restringir exportações futuras.
+  3. `sequence.extract` (removes the range and closes the gap automatically) or `sequence.lift` (leaves an empty gap)
+  4. `markers.clearInOut` at the end so future exports are not constrained.
 
 ---
 
-## 3. Ferramentas Expostas pelo Servidor MCP
+## 3. Exposed MCP Tools
 
-| Tool MCP | Função |
+| MCP Tool | Purpose |
 |---|---|
-| `create_video_project` | Cria `.fcproj`, importa cenas demo ou mídias locais e inicializa sequência (`1920x1080`, `24fps`, etc.). |
-| `inspect_project_state` | Lista bins, `item_id` das mídias, tracks e clipes na timeline com tempos em ticks e segundos. |
-| `import_media_assets` | Importa novos arquivos locais (`.mp4`, `.mov`, `.wav`, `.png`...) ou cenas demo para o projeto. |
-| `assemble_timeline` | Posiciona múltiplos clipes na timeline com `sourceIn`, `duration` e transição opcional `cross_dissolve`. |
-| `auto_cut_intervals` | Aplica cortes `ripple_extract` / `lift` em intervalos (ordem reversa) e cortes `timeline.razor`. |
-| `add_captions_and_effects` | Cria trilha de legendas (`captions.newTrack`), adiciona legendas (`captions.add`) e aplica efeitos (`effects.apply` / `effects.setParam`). |
-| `export_video_and_interchange` | Exporta MP4 H.264, gera preview PNG de um frame e exporta XML/FCPXML/OTIO/EDL para Filmora/outros NLEs. |
-| `execute_raw_commands` | Executa qualquer comando JSON `{id, params}` do motor FilmCraft. |
-| `search_engine_commands` | Pesquisa dinamicamente os 650+ comandos disponíveis no `filmcraft-cli`. |
-| `get_live_bridge_instructions` | Gera token hex de 64 chars e instruções para conectar o orquestrador à GUI ao vivo. |
+| `create_video_project` | Creates `.fcproj`, imports demo scenes or local media, and initializes a sequence (`1920x1080`, `24fps`, etc.). |
+| `inspect_project_state` | Lists bins, media `item_id`s, tracks, and timeline clips with timestamps in ticks and seconds. |
+| `import_media_assets` | Imports new local files (`.mp4`, `.mov`, `.wav`, `.png`, etc.) or demo scenes into an existing project. |
+| `assemble_timeline` | Places multiple clips onto the timeline with `sourceIn`, `duration`, and optional `cross_dissolve` transitions. |
+| `auto_cut_intervals` | Applies `ripple_extract` / `lift` cuts across intervals (reverse order) and `timeline.razor` splits. |
+| `add_captions_and_effects` | Creates a caption track (`captions.newTrack`), adds timed captions (`captions.add`), and applies effects (`effects.apply` / `effects.setParam`). |
+| `export_video_and_interchange` | Exports H.264 MP4 video, renders a PNG frame preview, and exports XML/FCPXML/OTIO/EDL for Filmora/other NLEs. |
+| `execute_raw_commands` | Executes any list of native `{id, params}` FilmCraft engine commands. |
+| `search_engine_commands` | Dynamically searches the 650+ available commands in `filmcraft-cli`. |
+| `get_live_bridge_instructions` | Generates a 64-char hex token and instructions to connect the orchestrator to a live FilmCraft GUI window. |
 
 ---
 
-## 4. Passo a Passo Prático
+## 4. Getting Started
 
-### Pré-requisitos e Instalação
-* **FilmCraft (ArtCraft)** instalado via Flatpak (`ai.storyteller.filmcraft`).
-* **Python 3.10+** com ambiente virtual:
+### Prerequisites & Installation
+* **FilmCraft (ArtCraft)** installed via Flatpak (`ai.storyteller.filmcraft`).
+* **Python 3.10+** with a virtual environment:
 
 ```bash
 python -m venv .venv
@@ -82,42 +82,42 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-### Passo 1: Rodar o Pipeline Prático de Demonstração (`demo_pipeline.py`)
-Execute o pipeline de exemplo com o Python do seu ambiente virtual:
+### Step 1: Run the End-to-End Demo Pipeline (`demo_pipeline.py`)
+Run the sample pipeline using your virtual environment's Python:
 
 ```bash
 python demo_pipeline.py
 ```
 
-O script executa o ciclo completo:
-1. Cria `workspace/aula_automacao.fcproj` com 3 cenas (`OceanSunset`, `CityNight`, `Aurora`).
-2. Monta 9 segundos de timeline (`3s + 4s + 2s`).
-3. Remove `2.0s–3.5s` via `ripple_extract` e aplica um corte `razor` em `4.5s` (resultado: `7.5s`).
-4. Insere 3 legendas em português na trilha `C1`.
-5. Exporta `workspace/preview_corte.png`, `workspace/timeline_intercambio.xml`, `workspace/timeline_intercambio.otio` e `workspace/video_final.mp4`.
+The script executes the full workflow:
+1. Creates `workspace/aula_automacao.fcproj` with 3 demo scenes (`OceanSunset`, `CityNight`, `Aurora`).
+2. Assembles a 9-second timeline (`3s + 4s + 2s`).
+3. Removes `2.0s–3.5s` via `ripple_extract` and applies a `razor` cut at `4.5s` (resulting duration: `7.5s`).
+4. Inserts 3 timed captions on track `C1`.
+5. Exports `workspace/preview_corte.png`, `workspace/timeline_intercambio.xml`, `workspace/timeline_intercambio.otio`, and `workspace/video_final.mp4`.
 
-### Passo 2: Registrar o Orquestrador no Cliente MCP (`mcp_config.json`)
-Para permitir que o agente controle o editor por linguagem natural via MCP, adicione o bloco abaixo no `mcp_config.json` do seu cliente MCP (ex.: `~/.gemini/config/mcp_config.json`) dentro de `"mcpServers"`:
+### Step 2: Register the Orchestrator in Your MCP Client (`mcp_config.json`)
+To let an AI agent drive the editor via natural language, add this block to your MCP client's `mcp_config.json` (e.g., `~/.gemini/config/mcp_config.json`) under `"mcpServers"`:
 
 ```json
     "FilmCraftOrchestrator": {
-      "command": "/caminho/para/seu/.venv/bin/python",
+      "command": "/path/to/your/.venv/bin/python",
       "args": [
-        "/caminho/para/filmcraft-mcp/server.py"
+        "/path/to/filmcraft-mcp/server.py"
       ]
     }
 ```
 
-### Passo 3: Conectar ao Modo Live Bridge (Opcional — Ver a Edição Acontecer na Tela)
-Se quiser assistir o agente cortando e montando a timeline ao vivo na janela do FilmCraft:
-1. Chame a tool `get_live_bridge_instructions` (ou gere um token hex de 64 caracteres).
-2. Inicie a interface do FilmCraft com o servidor de controle ativo:
+### Step 3: Connect in Live Bridge Mode (Optional — Watch Edits Live on Screen)
+If you want to watch the agent cut and assemble the timeline live inside FilmCraft's desktop window:
+1. Call `get_live_bridge_instructions` (or generate a 64-character hex token).
+2. Launch the FilmCraft GUI with the control server enabled:
    ```bash
-   FILMCRAFT_CONTROL_TOKEN="<seu_token_64_hex>" flatpak run ai.storyteller.filmcraft --control 9876 --empty
+   FILMCRAFT_CONTROL_TOKEN="<your_64_hex_token>" flatpak run ai.storyteller.filmcraft --control 9876 --empty
    ```
-3. Configure `env` no `mcp_config.json` (ou exporte no shell) com `FILMCRAFT_BRIDGE="127.0.0.1:9876"` e `FILMCRAFT_CONTROL_TOKEN="<seu_token_64_hex>"`.
+3. Set `env` in `mcp_config.json` (or export in your shell) with `FILMCRAFT_BRIDGE="127.0.0.1:9876"` and `FILMCRAFT_CONTROL_TOKEN="<your_64_hex_token>"`.
 
-### Passo 4: Levar a Timeline para o Wondershare Filmora (e Dica de Performance)
-1. Após rodar o pipeline, abra `workspace/timeline_intercambio.xml` (FCP 7 XML) no Filmora / DaVinci / Premiere ou importe diretamente o corte renderizado `workspace/video_final.mp4`.
-2. **Dica para vídeos longos:** se a renderização em software no FilmCraft estiver lenta no seu PC, passe `output_video_name=None` em `export_video_and_interchange` para gerar apenas os previews `.png` e o arquivo de intercâmbio `.xml`/`.otio` em segundos, e finalize a renderização usando aceleração de hardware no seu editor de preferência.
-3. Para trabalhar com seus próprios vídeos do disco, passe os caminhos absolutos dentro da sua pasta pessoal (`$HOME`, `/media`, `/run/media` ou `/mnt`) no parâmetro `media_paths` de `create_video_project` ou `import_media_assets`.
+### Step 4: Open the Timeline in Wondershare Filmora (and Performance Tip)
+1. After running the pipeline, open `workspace/timeline_intercambio.xml` (FCP 7 XML) in Filmora / DaVinci / Premiere, or import the rendered `workspace/video_final.mp4` directly.
+2. **Tip for long videos:** if software H.264 rendering in FilmCraft is slow on your machine, pass `output_video_name=None` to `export_video_and_interchange` to generate only `.png` previews and the `.xml`/`.otio` interchange file in seconds, then finish rendering with hardware acceleration in your preferred editor.
+3. To work with your own local videos, pass absolute paths inside your home directory or mounted drives (`$HOME`, `/media`, `/run/media`, or `/mnt`) to the `media_paths` parameter of `create_video_project` or `import_media_assets`.
